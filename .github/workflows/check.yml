@@ -1,0 +1,71 @@
+name: Check a release
+
+# Starts every build of a release once on a real machine, and packs the macOS one into a .dmg, which only a Mac can make.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the macOS build
+        run: |
+          gh release download "$TAG" --pattern TipOfIceberg-macos.zip
+          mkdir disk && ditto -x -k TipOfIceberg-macos.zip disk
+          ls disk
+      - name: Check the signature
+        run: codesign --verify --deep --verbose=2 disk/*.app
+      - name: Start it once
+        run: |
+          app=$(ls -d disk/*.app)
+          "$app/Contents/MacOS/$(ls "$app/Contents/MacOS" | head -1)" --headless --quit-after 300 2>&1 | tee run.log
+          grep -q "Godot Engine" run.log && ! grep -E ".NET: |Unhandled|SCRIPT ERROR|Can.t open|No main scene" run.log
+      - name: Pack and upload
+        run: |
+          ln -s /Applications disk/Applications
+          cp -R licenses disk/licenses
+          hdiutil create -volname "Tip Of Iceberg" -srcfolder disk -ov -format UDZO TipOfIceberg-macos.dmg
+          gh release upload "$TAG" TipOfIceberg-macos.dmg --clobber
+          shasum -a 256 TipOfIceberg-macos.dmg
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          gh release download "${{ inputs.tag }}" --pattern TipOfIceberg-windows.zip
+          7z x -y TipOfIceberg-windows.zip > /dev/null
+          cd TipOfIceberg
+          ./TipOfIceberg.exe --headless --quit-after 300 --log-file run.log
+          cat run.log
+          grep -q "Godot Engine" run.log && ! grep -E ".NET: |Unhandled|SCRIPT ERROR|Can.t open|No main scene" run.log
+
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          gh release download "${{ inputs.tag }}" --pattern TipOfIceberg-linux.tar.gz
+          tar xzf TipOfIceberg-linux.tar.gz
+          cd TipOfIceberg
+          ./TipOfIceberg.x86_64 --headless --quit-after 300 2>&1 | tee run.log
+          grep -q "Godot Engine" run.log && ! grep -E ".NET: |Unhandled|SCRIPT ERROR|Can.t open|No main scene" run.log
